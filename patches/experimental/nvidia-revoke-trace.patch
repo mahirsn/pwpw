@@ -1,0 +1,154 @@
+diff --git a/src/nvidia-modeset/os-interface/include/nvidia-modeset-os-interface.h b/src/nvidia-modeset/os-interface/include/nvidia-modeset-os-interface.h
+--- a/src/nvidia-modeset/os-interface/include/nvidia-modeset-os-interface.h
++++ b/src/nvidia-modeset/os-interface/include/nvidia-modeset-os-interface.h
+@@ -318,6 +318,8 @@
+  */
+ NvBool nvkms_open_gpu(NvU32 gpuId, NvBool reset_aware);
+ void nvkms_close_gpu(NvU32 gpuId, NvBool reset_aware);
++NvU64 nvkms_revoke_trace_begin(NvU32 gpuId, NvBool hasDevice);
++void nvkms_revoke_trace_end(NvU64 cookie, NvU32 gpuId, NvBool hasDevice);
+ 
+ 
+ /*!
+diff --git a/kernel-open/nvidia-modeset/nvidia-modeset-os-interface.h b/kernel-open/nvidia-modeset/nvidia-modeset-os-interface.h
+--- a/kernel-open/nvidia-modeset/nvidia-modeset-os-interface.h
++++ b/kernel-open/nvidia-modeset/nvidia-modeset-os-interface.h
+@@ -318,6 +318,8 @@
+  */
+ NvBool nvkms_open_gpu(NvU32 gpuId, NvBool reset_aware);
+ void nvkms_close_gpu(NvU32 gpuId, NvBool reset_aware);
++NvU64 nvkms_revoke_trace_begin(NvU32 gpuId, NvBool hasDevice);
++void nvkms_revoke_trace_end(NvU64 cookie, NvU32 gpuId, NvBool hasDevice);
+ 
+ 
+ /*!
+diff --git a/src/nvidia-modeset/src/nvkms.c b/src/nvidia-modeset/src/nvkms.c
+--- a/src/nvidia-modeset/src/nvkms.c
++++ b/src/nvidia-modeset/src/nvkms.c
+@@ -5170,7 +5170,15 @@
+  */
+ void nvRevokeDevice(NVDevEvoPtr pDevEvo)
+ {
++    const NvBool hasDevice = pDevEvo != NULL;
++    const NvU32 gpuId = hasDevice ? pDevEvo->openedGpuIds[0] :
++                                  NV0000_CTRL_GPU_INVALID_ID;
++    const NvU64 traceCookie = nvkms_revoke_trace_begin(gpuId, hasDevice);
++
+     if (pDevEvo == NULL) {
++        if (traceCookie != 0) {
++            nvkms_revoke_trace_end(traceCookie, gpuId, hasDevice);
++        }
+         return;
+     }
+ 
+@@ -5192,6 +5200,10 @@
+     }
+ 
+     nvFreeDevEvo(pDevEvo);
++
++    if (traceCookie != 0) {
++        nvkms_revoke_trace_end(traceCookie, gpuId, hasDevice);
++    }
+ }
+ 
+ /*!
+diff --git a/kernel-open/nvidia-modeset/nvidia-modeset-linux.c b/kernel-open/nvidia-modeset/nvidia-modeset-linux.c
+--- a/kernel-open/nvidia-modeset/nvidia-modeset-linux.c
++++ b/kernel-open/nvidia-modeset/nvidia-modeset-linux.c
+@@ -37,6 +37,7 @@
+ #include <linux/freezer.h>
+ #include <linux/poll.h>
+ #include <linux/cdev.h>
++#include <linux/atomic.h>
+ 
+ #include <acpi/video.h>
+ 
+@@ -56,6 +57,10 @@
+ #include "nv-timer.h"
+ #include "nv-lock.h"
+ #include "nv-chardev-numbers.h"
++
++#define CREATE_TRACE_POINTS
++#include "nvkms-revoke-trace.h"
++#undef CREATE_TRACE_POINTS
+ 
+ /*
+  * Commit aefb2f2e619b ("x86/bugs: Rename CONFIG_RETPOLINE =>
+@@ -1243,6 +1248,30 @@
+     return ret;
+ }
+ 
++static atomic64_t nvkms_revoke_sequence = ATOMIC64_INIT(0);
++
++NvU64 nvkms_revoke_trace_begin(NvU32 gpuId, NvBool hasDevice)
++{
++    NvU64 cookie;
++
++    if (!trace_nvkms_revoke_enabled()) {
++        return 0;
++    }
++
++    /* Zero is reserved for calls without a trace cookie. */
++    do {
++        cookie = (NvU64)atomic64_inc_return(&nvkms_revoke_sequence);
++    } while (cookie == 0);
++
++    trace_nvkms_revoke(cookie, gpuId, hasDevice, true);
++    return cookie;
++}
++
++void nvkms_revoke_trace_end(NvU64 cookie, NvU32 gpuId, NvBool hasDevice)
++{
++    trace_nvkms_revoke(cookie, gpuId, hasDevice, false);
++}
++
+ NvBool nvkms_open_gpu(NvU32 gpuId, NvBool reset_aware)
+ {
+     nvidia_modeset_stack_ptr stack = NULL;
+diff --git a/kernel-open/nvidia-modeset/nvkms-revoke-trace.h b/kernel-open/nvidia-modeset/nvkms-revoke-trace.h
+new file mode 100644
+--- /dev/null
++++ b/kernel-open/nvidia-modeset/nvkms-revoke-trace.h
+@@ -0,0 +1,42 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM nvidia_modeset
++
++#if !defined(_NVKMS_REVOKE_TRACE_H) || defined(TRACE_HEADER_MULTI_READ)
++#define _NVKMS_REVOKE_TRACE_H
++
++#include <linux/tracepoint.h>
++
++TRACE_EVENT(nvkms_revoke,
++
++    TP_PROTO(u64 cookie, u32 gpu_id, bool has_device, bool enter),
++
++    TP_ARGS(cookie, gpu_id, has_device, enter),
++
++    TP_STRUCT__entry(
++        __field(u64, cookie)
++        __field(u32, gpu_id)
++        __field(bool, has_device)
++        __field(bool, enter)
++    ),
++
++    TP_fast_assign(
++        __entry->cookie = cookie;
++        __entry->gpu_id = gpu_id;
++        __entry->has_device = has_device;
++        __entry->enter = enter;
++    ),
++
++    TP_printk("cookie=%llu gpu_id=%#x has_device=%d phase=%s",
++              (unsigned long long)__entry->cookie, __entry->gpu_id,
++              __entry->has_device, __entry->enter ? "enter" : "exit")
++);
++
++#endif
++
++#undef TRACE_INCLUDE_PATH
++#define TRACE_INCLUDE_PATH .
++#undef TRACE_INCLUDE_FILE
++#define TRACE_INCLUDE_FILE nvkms-revoke-trace
++#include <trace/define_trace.h>

@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Log power state changes and flag known-bad states. Output: one line per event on stdout."""
+import glob, os, pwd, subprocess, time
+
+INTERVAL = 2
+CPU = "/sys/devices/system/cpu"
+
+
+def rd(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def summary(name):
+    # "5386028x32" or "2401000x16 5386028x16" across all cpufreq policies.
+    vals = [rd(p) for p in sorted(glob.glob(f"{CPU}/cpufreq/policy*/{name}"))]
+    return " ".join(f"{v}x{vals.count(v)}" for v in sorted(set(vals), key=str))
+
+
+def pci(dev, speed=True):
+    # Link and runtime-PM state of one PCI device. GPUs change link speed with load, so skip it there.
+    d = f"/sys/bus/pci/devices/{dev}"
+    aspm = ",".join(a for a in ("l0s_aspm", "l1_aspm", "l1_1_aspm", "l1_2_aspm") if rd(f"{d}/link/{a}") == "1")
+    return (f"link={rd(f'{d}/current_link_speed') + '/' if speed else ''}x{rd(f'{d}/current_link_width')}"
+            f" max=x{rd(f'{d}/max_link_width')} pm={rd(f'{d}/power/control')}"
+            f" rt={rd(f'{d}/power/runtime_status')} aspm={aspm or 'off'}")
+
+
+def find_pci(cls, vendor=None):
+    # First PCI device with this class prefix (and vendor, if given).
+    for d in sorted(glob.glob("/sys/bus/pci/devices/*")):
+        if (rd(f"{d}/class") or "").startswith(cls) and vendor in (None, rd(f"{d}/vendor")):
+            return os.path.basename(d)
+
+
+NVME = find_pci("0x0108")
+DGPU = find_pci("0x03", "0x10de")
+_brake = {"t": 0.0, "v": None}
+
+
+def brake():
+    # NVIDIA HW power brake = external power-brake signal from the EC. Query only an awake GPU.
+    if not DGPU or rd(f"/sys/bus/pci/devices/{DGPU}/power/runtime_status") != "active":
+        return None
+    if time.monotonic() - _brake["t"] >= 10:
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=clocks_event_reasons.hw_power_brake_slowdown",
+                                  "--format=csv,noheader"], capture_output=True, text=True, timeout=5).stdout
+            _brake["v"] = out.strip() == "Active"
+        except (OSError, subprocess.TimeoutExpired):
+            _brake["v"] = None
+        _brake["t"] = time.monotonic()
+    return _brake["v"]
+
+
+def state():
+    bat = rd("/sys/class/power_supply/BAT1/capacity")
+    s = {
+        "ac": rd("/sys/class/power_supply/ACAD/online"),
+        "bat": f"{rd('/sys/class/power_supply/BAT1/status')} {int(bat) // 5 * 5 if bat else None}%",
+        "profile": rd("/sys/firmware/acpi/platform_profile"),
+        "pstate": rd(f"{CPU}/amd_pstate/status"),
+        "boost": f"global={rd(f'{CPU}/cpufreq/boost')} policy={summary('boost')}",
+        "governor": summary("scaling_governor"),
+        "epp": summary("energy_performance_preference"),
+        "max_freq": summary("scaling_max_freq"),
+        "min_freq": summary("scaling_min_freq"),
+        "aspm_policy": rd("/sys/module/pcie_aspm/parameters/policy"),
+    }
+    if NVME:
+        s["nvme"] = pci(NVME) + f" qos={rd('/sys/class/nvme/nvme0/power/pm_qos_latency_tolerance_us')}"
+    if DGPU:
+        s["dgpu"] = pci(DGPU, speed=False)
+    return s
+
+
+def rules(s, b):
+    # name -> message when the rule is broken, None when fine.
+    r = {}
+    hw_max = int(rd(f"{CPU}/cpu0/cpufreq/cpuinfo_max_freq") or 0)
+    maxes = [int(rd(p) or 0) for p in glob.glob(f"{CPU}/cpufreq/policy*/scaling_max_freq")]
+    boosts = {rd(p) for p in glob.glob(f"{CPU}/cpufreq/policy*/boost")}
+    r["cap"] = (f"boost on, max capped at {min(maxes) // 1000} MHz (hw {hw_max // 1000} MHz)"
+                if boosts == {"1"} and rd(f"{CPU}/cpufreq/boost") == "1" and min(maxes) < hw_max * 0.9 else None)
+    r["brake"] = f"EC power brake active, ac={s['ac']} bat={s['bat']}" if b else None
+    if NVME:
+        d = f"/sys/bus/pci/devices/{NVME}"
+        cur, mx = rd(f"{d}/current_link_width"), rd(f"{d}/max_link_width")
+        r["nvme_link"] = f"NVMe link x{cur}, expected x{mx}" if cur != mx else None
+    bat = rd("/sys/class/power_supply/BAT1/capacity")
+    r["battery_low"] = (f"battery {bat}%, discharging" if bat and int(bat) <= 10
+                        and rd("/sys/class/power_supply/BAT1/status") == "Discharging" else None)
+    return r
+
+
+def notify(msg):
+    # Desktop notification to every logged-in user with a session bus.
+    for bus in glob.glob("/run/user/*/bus"):
+        uid = int(bus.split("/")[3])
+        try:
+            user = pwd.getpwuid(uid).pw_name
+            subprocess.run(["runuser", "-u", user, "--", "env", f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus}",
+                            "notify-send", "-u", "critical", "-a", "power-watch", "power-watch", msg], timeout=5)
+        except (KeyError, OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def main():
+    last, bad = {}, {}
+    sleep_gap = time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+    while True:
+        gap = time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+        if gap - sleep_gap > 1:
+            log(f"resume slept={gap - sleep_gap:.0f}s")
+            sleep_gap = gap
+        b = brake()
+        s = state()
+        s["brake"] = str(b)
+        for k, v in s.items():
+            if last.get(k) != v:
+                log(f"state {k}={v}" + (f" was={last[k]}" if k in last else ""))
+        last = s
+        for k, msg in rules(s, b).items():
+            if msg and not bad.get(k):
+                log(f"rule {k} FAIL {msg}")
+                notify(msg)
+            elif not msg and bad.get(k):
+                log(f"rule {k} OK")
+            bad[k] = msg
+        time.sleep(INTERVAL)
+
+
+if __name__ == "__main__":
+    main()

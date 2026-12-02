@@ -1,0 +1,47 @@
+# Build outputs
+/build/
+/dist/
+*.o
+*.a
+*.so
+*.ko
+*.mod
+*.mod.c
+*.cmd
+Module.symvers
+modules.order
+.tmp_versions/
+vmlinux
+vmlinux.*
+*.pkg.*
+__pycache__/
+*.py[cod]
+
+# Logs, traces, and local captures
+*.log
+*.log.*
+*.journal
+*.journal~
+*.trace
+*.trace.*
+*.dmesg
+*.dat
+*.dsl
+*.aml
+/logs/
+/traces/
+/reports/
+raw-trace.txt
+dmesg.raw
+cycle-kmsg.txt
+kernel-journal.*
+smart-*.json
+*.tar
+*.zip
+
+# Editor files
+*~
+*.swp
+*.swo
+/.idea/
+/.vscode/

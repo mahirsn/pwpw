@@ -1,0 +1,81 @@
+/* Cached PCI topology and recorded accessor results. No system I/O. */
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef int pci_power_t;
+struct bus { int domain, number; };
+struct pci_dev {
+    struct bus *bus;
+    struct pci_dev *parent;
+    int vendor, device, subsystem_vendor, subsystem_device, devfn, pm_cap, current_state;
+};
+enum { PCI_VENDOR_ID_AMD = 0x1022, PCI_VENDOR_ID_NVIDIA = 0x10de, PCI_VENDOR_ID_ASUSTEK = 0x1043,
+       PCI_VENDOR_ID = 0, PCI_PM_CTRL = 4, PCI_PM_CTRL_STATE_MASK = 3, PCI_D3cold = 4,
+       DMI_SYS_VENDOR, DMI_BOARD_NAME };
+#define PCI_DEVFN(slot, fn) ((slot) * 8 + (fn))
+#define PCI_POSSIBLE_ERROR(x) ((x) == UINT16_MAX)
+#define pci_upstream_bridge(d) ((d)->parent)
+#define pci_domain_nr(b) ((b)->domain)
+#define pci_name(d) "fixture"
+#define pci_dbg(...) ((void)0)
+static bool enabled = true, board = true;
+static int platform, ret, reads, writes, events, logged_off, logged_ret;
+static u32 raw, logged_value;
+#define trace_pci_pm_config_sample_enabled() enabled
+static bool dmi_match(int field, const char *name) {
+    return field == DMI_SYS_VENDOR ? !strcmp(name, "ASUSTeK COMPUTER INC.") :
+           board && !strcmp(name, "FA608PP");
+}
+static void trace_pci_pm_config_sample(const char *device, int offset, int code, u32 value) {
+    events++; logged_off = offset; logged_ret = code; logged_value = value;
+}
+#define platform_pci_get_power_state(d) platform
+static int pci_read_config_word(struct pci_dev *d, int off, u16 *v) { reads++; *v = raw; return ret; }
+static int pci_read_config_dword(struct pci_dev *d, int off, u32 *v) { reads++; *v = raw; return ret; }
+static void pci_write_config_dword(struct pci_dev *d, int off, u32 v) { writes++; }
+
+/* SOURCE FUNCTIONS */
+
+int main(void)
+{
+    struct bus root = {0, 0}, bus = {0, 1};
+    struct pci_dev port = {.bus=&root, .vendor=0x1022, .device=0x14db, .devfn=9};
+    struct pci_dev dev = {.bus=&bus, .parent=&port, .vendor=0x10de, .device=0x2d58,
+                          .subsystem_vendor=0x1043, .subsystem_device=0x3d48, .pm_cap=0x40};
+    raw=0xffff; ret=0;
+    pci_update_current_state(&dev, 0);
+    assert(events==1 && reads==1 && !writes && dev.current_state==PCI_D3cold);
+    assert(logged_ret==0 && logged_value==0xffff && logged_off==0x44);
+    ret=0x86;
+    pci_update_current_state(&dev, 0);
+    assert(events==2 && logged_ret==0x86 && logged_value==0xffff);
+    platform=PCI_D3cold;
+    pci_update_current_state(&dev, 0);
+    assert(events==2 && reads==2);
+    platform=0; dev.pm_cap=0;
+    pci_update_current_state(&dev, 3);
+    assert(events==2 && reads==2 && dev.current_state==3);
+    dev.pm_cap=0x40; raw=0x000b; ret=0;
+    pci_update_current_state(&dev, 0);
+    assert(events==3 && reads==3 && dev.current_state==3);
+    raw=0x2d5810de;
+    pci_restore_config_dword(&dev, 0, raw, false);
+    assert(reads==4 && events==4 && !writes && logged_off==0 && logged_value==raw);
+    raw=0xffffffff;
+    pci_restore_config_dword(&dev, 0, 0x2d5810de, false);
+    assert(reads==5 && events==5 && writes==1 && logged_value==raw);
+    pci_restore_config_dword(&dev, 4, raw, true);
+    assert(reads==6 && events==5 && writes==2);
+    enabled=false; pci_restore_config_dword(&dev, 0, raw, false); enabled=true;
+    dev.devfn=1; pci_restore_config_dword(&dev, 0, raw, false); dev.devfn=0;
+    dev.parent=NULL; pci_restore_config_dword(&dev, 0, raw, false); dev.parent=&port;
+    root.domain=1; pci_restore_config_dword(&dev, 0, raw, false); root.domain=0;
+    board=false; pci_restore_config_dword(&dev, 0, raw, false);
+    assert(reads==11 && events==5 && writes==2);
+    puts("PASS: existing PCI reads, status, original writes, skips, target selection and disabled tracing.");
+}

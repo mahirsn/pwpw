@@ -1,0 +1,17 @@
+{
+  "release": "7.3.6-arch1-1-pwtrace-e7",
+  "kernel": "2c04cd76babc83ba3438a021ba5dd2ccc11105e6",
+  "modules": {
+    "fa608pp_aml": "d40c53713e083808df8458f52afd530db67c29ea",
+    "nvidia": "fac1f67af6d89aef01b255148532178f652f54c5",
+    "nvidia_modeset": "187905173874a7ac67d389421973c7620c637127",
+    "nvidia_drm": "051198ba3759f65c692ccbdf3bc1abbb64a91d5b",
+    "nvidia_uvm": "c17defaf7f43fcd7dbf4323366cc821f2fe21744"
+  },
+  "filters": "dcd7913ea891bc2907ef52954c38da1a92ff59643b6253b96318ce4804923c9a",
+  "cmdline": "e3816f2b3bb8f4f026fe4bb0be4a736741807f39184a414194161738849f5ee2",
+  "uki": "\\EFI\\Linux\\arch-linux-pwtrace-e7-nvidia-revoke-trace.efi",
+  "module_sha256": "396c2bff89f55000ca8c982d64dd62bae33f0e44ecc9c3fae37edf4e6029aa7b",
+  "ompr_sha256": "1fdefe4dae3579b1250924abd4d0a1daab4f64f017187d138b96f987dc9dee24",
+  "ompr_build_id": "1c2a5e328da6e76fb582eaabadc58cfa03a02752"
+}

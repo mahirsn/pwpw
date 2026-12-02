@@ -1,0 +1,14 @@
+[Unit]
+Description=Power Warden temporary sleep block across the diagnostic boot
+Wants=systemd-logind.service
+After=systemd-logind.service
+Before=graphical.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/systemd-inhibit --what=sleep:idle:handle-lid-switch:handle-suspend-key --mode=block "--who=Power Warden first boot" "--why=Experimental kernel verification" /usr/bin/sleep infinity
+ExecStartPost=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do /usr/bin/systemd-inhibit --list --no-pager | /usr/bin/grep -q -E "Power Warden first boot.*sleep.*block" && exit 0; /usr/bin/sleep 1; done; exit 1'
+TimeoutStartSec=20s
+
+[Install]
+WantedBy=multi-user.target

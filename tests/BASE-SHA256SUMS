@@ -1,0 +1,5 @@
+8f01dc4e6f844f3455d2a7c83f9337d01b2ce128667b494c17cb8584fea47d5c  open-gpu-kernel-modules-620.73.04/src/nvidia-modeset/src/nvkms.c
+0ed80578f11644a23e8aadaca6d488dd0f99f4953b311d3a5b45e4393d9e8e04  open-gpu-kernel-modules-620.73.04/src/nvidia-modeset/src/nvkms-vblank-sem-control.c
+fc3be63d4a3563ca7c807b69de8b88eda184ad91a8a13cf5ae4dec95d8d00615  linux-7.3.6/drivers/pci/pci.c
+70b3fa4793ee7d149bad414bd2f01d11a41fbbca6ca0dd0bebc646d446185354  linux-7.3.6/include/trace/events/power.h
+6e953c59f289bda3e655c311a89224407962dbdd5347e511c5b9fc2d4369fc96  open-gpu-kernel-modules-620.73.04/src/nvidia-modeset/include/nvkms-types.h

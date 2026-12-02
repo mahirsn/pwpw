@@ -1,0 +1,575 @@
+diff --git a/drivers/acpi/device_pm.c b/drivers/acpi/device_pm.c
+--- a/drivers/acpi/device_pm.c
++++ b/drivers/acpi/device_pm.c
+@@ -21,6 +21,7 @@
+ #include <linux/suspend.h>
+ 
+ #include "fan.h"
++#include <trace/events/power.h>
+ #include "internal.h"
+ 
+ #define ACPI_D_STATE_INVALID	ACPI_D_STATE_COUNT
+@@ -136,6 +137,7 @@
+ 		acpi_status status;
+ 
+ 		status = acpi_evaluate_object(adev->handle, method, NULL, NULL);
++		trace_acpi_power_path(acpi_device_bid(adev), method, state, status);
+ 		if (ACPI_FAILURE(status))
+ 			return -ENODEV;
+ 	}
+@@ -234,6 +236,8 @@
+ 
+ 		if (device->power.flags.power_resources) {
+ 			result = acpi_power_transition(device, ACPI_STATE_D0);
++			trace_acpi_power_path(acpi_device_bid(device), "d0_resources",
++					      state, result);
+ 			if (result)
+ 				goto end;
+ 		}
+@@ -242,8 +246,11 @@
+ 			int psc;
+ 
+ 			/* Nothing to do here if _PSC is not present. */
+-			if (!device->power.flags.explicit_get)
++			if (!device->power.flags.explicit_get) {
++				trace_acpi_power_path(acpi_device_bid(device),
++						      "d0_no_psc", state, 0);
+ 				goto no_change;
++			}
+ 
+ 			/*
+ 			 * The power state of the device was set to D0 last
+@@ -257,8 +264,16 @@
+ 			 * from D0.
+ 			 */
+ 			result = acpi_dev_pm_explicit_get(device, &psc);
+-			if (result || psc == ACPI_STATE_D0)
++			if (result) {
++				trace_acpi_power_path(acpi_device_bid(device),
++						      "d0_psc_error", state, result);
+ 				goto no_change;
++			}
++			if (psc == ACPI_STATE_D0) {
++				trace_acpi_power_path(acpi_device_bid(device),
++						      "d0_skip_ps0", psc, 0);
++				goto no_change;
++			}
+ 		}
+ 
+ 		result = acpi_dev_pm_explicit_set(device, ACPI_STATE_D0);
+diff --git a/drivers/acpi/power.c b/drivers/acpi/power.c
+--- a/drivers/acpi/power.c
++++ b/drivers/acpi/power.c
+@@ -35,6 +35,7 @@
+ #include <linux/sysfs.h>
+ #include <linux/acpi.h>
+ #include "sleep.h"
++#include <trace/events/power.h>
+ #include "internal.h"
+ 
+ #define ACPI_POWER_RESOURCE_STATE_OFF	0x00
+@@ -369,6 +370,8 @@
+ 	acpi_status status = AE_OK;
+ 
+ 	status = acpi_evaluate_object(handle, "_ON", NULL, NULL);
++	trace_acpi_power_path(acpi_device_bid(&resource->device), "_ON",
++			      ACPI_POWER_RESOURCE_STATE_ON, status);
+ 	if (ACPI_FAILURE(status)) {
+ 		resource->state = ACPI_POWER_RESOURCE_STATE_UNKNOWN;
+ 		return -ENODEV;
+@@ -401,6 +404,8 @@
+ 	int result = 0;
+ 
+ 	if (resource->ref_count++) {
++		trace_acpi_power_resource_skip(acpi_device_bid(&resource->device),
++					       "_ON", resource->state, resource->ref_count);
+ 		acpi_handle_debug(resource->device.handle,
+ 				  "Power resource already on\n");
+ 	} else {
+@@ -427,6 +432,8 @@
+ 	acpi_status status;
+ 
+ 	status = acpi_evaluate_object(handle, "_OFF", NULL, NULL);
++	trace_acpi_power_path(acpi_device_bid(&resource->device), "_OFF",
++			      ACPI_POWER_RESOURCE_STATE_OFF, status);
+ 	if (ACPI_FAILURE(status)) {
+ 		resource->state = ACPI_POWER_RESOURCE_STATE_UNKNOWN;
+ 		return -ENODEV;
+@@ -444,12 +451,16 @@
+ 	int result = 0;
+ 
+ 	if (!resource->ref_count) {
++		trace_acpi_power_resource_skip(acpi_device_bid(&resource->device),
++					       "_OFF", resource->state, resource->ref_count);
+ 		acpi_handle_debug(resource->device.handle,
+ 				  "Power resource already off\n");
+ 		return 0;
+ 	}
+ 
+ 	if (--resource->ref_count) {
++		trace_acpi_power_resource_skip(acpi_device_bid(&resource->device),
++					       "_OFF", resource->state, resource->ref_count);
+ 		acpi_handle_debug(resource->device.handle,
+ 				  "Power resource still in use\n");
+ 	} else {
+@@ -854,8 +865,12 @@
+ 	if (!device || (state < ACPI_STATE_D0) || (state > ACPI_STATE_D3_COLD))
+ 		return -EINVAL;
+ 
+-	if (device->power.state == state || !device->flags.power_manageable)
++	if (device->power.state == state || !device->flags.power_manageable) {
++		trace_acpi_power_transition_skip(acpi_device_bid(device),
++						 device->power.state, state,
++						 device->flags.power_manageable);
+ 		return 0;
++	}
+ 
+ 	if ((device->power.state < ACPI_STATE_D0)
+ 	    || (device->power.state > ACPI_STATE_D3_COLD))
+diff --git a/drivers/pci/pci-acpi.c b/drivers/pci/pci-acpi.c
+--- a/drivers/pci/pci-acpi.c
++++ b/drivers/pci/pci-acpi.c
+@@ -20,6 +20,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/pm_qos.h>
+ #include <linux/rwsem.h>
++#include <trace/events/power.h>
+ #include "pci.h"
+ 
+ /*
+@@ -1102,6 +1103,7 @@
+ 	}
+ 
+ 	error = acpi_device_set_power(adev, state_conv[state]);
++	trace_acpi_power_path(pci_name(dev), "pci_set_power", state, error);
+ 	if (error)
+ 		return error;
+ 
+diff --git a/drivers/pci/pci-driver.c b/drivers/pci/pci-driver.c
+--- a/drivers/pci/pci-driver.c
++++ b/drivers/pci/pci-driver.c
+@@ -21,6 +21,7 @@
+ #include <linux/acpi.h>
+ #include <linux/dma-map-ops.h>
+ #include <linux/iommu.h>
++#include <trace/events/power.h>
+ #include "pci.h"
+ #include "pcie/portdrv.h"
+ 
+@@ -621,6 +622,7 @@
+ 	int ret;
+ 
+ 	ret = pci_bridge_wait_for_secondary_bus(pci_dev, "resume");
++	trace_pci_resume_readiness(pci_name(pci_dev), "bridge_wait", ret, 0);
+ 	if (ret) {
+ 		/*
+ 		 * The downstream link failed to come up, so mark the
+@@ -1005,9 +1007,18 @@
+ 	const struct dev_pm_ops *pm = dev->driver ? dev->driver->pm : NULL;
+ 	pci_power_t prev_state = pci_dev->current_state;
+ 	bool skip_bus_pm = pci_dev->skip_bus_pm;
+-
+-	if (dev_pm_skip_resume(dev))
++	bool restore_config, bridge_wait;
++
++	if (dev_pm_skip_resume(dev)) {
++		trace_pci_resume_noirq_path(pci_name(pci_dev), prev_state,
++					    skip_bus_pm, true, false, false);
+ 		return 0;
++	}
++
++	restore_config = !(skip_bus_pm && pm_suspend_no_platform());
++	bridge_wait = !skip_bus_pm && prev_state == PCI_D3cold;
++	trace_pci_resume_noirq_path(pci_name(pci_dev), prev_state,
++				    skip_bus_pm, false, restore_config, bridge_wait);
+ 
+ 	/*
+ 	 * In the suspend-to-idle case, devices left in D0 during suspend will
+@@ -1015,13 +1026,13 @@
+ 	 * configuration here and attempting to put them into D0 again is
+ 	 * pointless, so avoid doing that.
+ 	 */
+-	if (!(skip_bus_pm && pm_suspend_no_platform()))
++	if (restore_config)
+ 		pci_pm_default_resume_early(pci_dev);
+ 
+ 	pci_fixup_device(pci_fixup_resume_early, pci_dev);
+ 	pcie_pme_root_status_cleanup(pci_dev);
+ 
+-	if (!skip_bus_pm && prev_state == PCI_D3cold)
++	if (bridge_wait)
+ 		pci_pm_bridge_power_up_actions(pci_dev);
+ 
+ 	if (pci_has_legacy_pm_support(pci_dev))
+diff --git a/drivers/pci/pci.c b/drivers/pci/pci.c
+--- a/drivers/pci/pci.c
++++ b/drivers/pci/pci.c
+@@ -1347,6 +1347,8 @@
+ 	platform_ret = platform_pci_set_power_state(dev, PCI_D0);
+ 
+ 	if (!dev->pm_cap) {
++		trace_pci_power_up_pmcsr_skip(pci_name(dev), "no_pm_cap",
++					      dev->current_state, platform_ret);
+ 		state = platform_pci_get_power_state(dev);
+ 		if (state == PCI_UNKNOWN)
+ 			dev->current_state = PCI_D0;
+@@ -1357,6 +1359,8 @@
+ 	}
+ 
+ 	if (pci_dev_is_disconnected(dev)) {
++		trace_pci_power_up_pmcsr_skip(pci_name(dev), "disconnected",
++					      dev->current_state, platform_ret);
+ 		dev->current_state = PCI_D3cold;
+ 		return -EIO;
+ 	}
+@@ -1391,6 +1395,8 @@
+ 		if (!(pmcsr & PCI_PM_CTRL_NO_SOFT_RESET)) {
+ 			ret = pci_dev_wait(dev, "power up D3hot->D0uninitialized",
+ 					   PCIE_RESET_READY_POLL_MS);
++			trace_pci_resume_readiness(pci_name(dev), "d3hot_wait",
++						   ret, 0);
+ 			if (ret) {
+ 				dev->current_state = PCI_D3cold;
+ 				return -EIO;
+@@ -4623,18 +4629,25 @@
+ 	u16 lnksta_mask, lnksta_match;
+ 	unsigned long end_jiffies;
+ 	u16 lnksta;
++	int config_ret;
+ 
+ 	lnksta_mask = use_lt ? PCI_EXP_LNKSTA_LT : PCI_EXP_LNKSTA_DLLLA;
+ 	lnksta_match = active ? lnksta_mask : 0;
+ 
+ 	end_jiffies = jiffies + msecs_to_jiffies(PCIE_LINK_RETRAIN_TIMEOUT_MS);
+ 	do {
+-		pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &lnksta);
+-		if ((lnksta & lnksta_mask) == lnksta_match)
++		config_ret = pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &lnksta);
++		if ((lnksta & lnksta_mask) == lnksta_match) {
++			trace_pci_resume_link_sample(pci_name(pdev), "match",
++						     config_ret, lnksta,
++						     lnksta_mask, lnksta_match);
+ 			return 0;
++		}
+ 		msleep(1);
+ 	} while (time_before(jiffies, end_jiffies));
+ 
++	trace_pci_resume_link_sample(pci_name(pdev), "timeout", config_ret,
++				     lnksta, lnksta_mask, lnksta_match);
+ 	return -ETIMEDOUT;
+ }
+ 
+@@ -4722,6 +4735,9 @@
+ 	 */
+ 	if (!pdev->link_active_reporting) {
+ 		msleep(PCIE_LINK_RETRAIN_TIMEOUT_MS + delay);
++		trace_pci_bridge_no_link_sample(pci_name(pdev), "link_wait",
++						"no_dllla_reporting",
++						PCIE_LINK_RETRAIN_TIMEOUT_MS + delay);
+ 		return true;
+ 	}
+ 
+@@ -4811,11 +4827,17 @@
+ 	struct pci_dev *child __free(pci_dev_put) = NULL;
+ 	int delay;
+ 
+-	if (pci_dev_is_disconnected(dev))
++	if (pci_dev_is_disconnected(dev)) {
++		trace_pci_bridge_no_link_sample(pci_name(dev), reset_type,
++						"disconnected", 0);
+ 		return 0;
+-
+-	if (!pci_is_bridge(dev))
++	}
++
++	if (!pci_is_bridge(dev)) {
++		trace_pci_bridge_no_link_sample(pci_name(dev), reset_type,
++						"not_bridge", 0);
+ 		return 0;
++	}
+ 
+ 	down_read(&pci_bus_sem);
+ 
+@@ -4826,6 +4848,9 @@
+ 	 * to configure the devices before OS is notified.
+ 	 */
+ 	if (!dev->subordinate || list_empty(&dev->subordinate->devices)) {
++		trace_pci_bridge_no_link_sample(pci_name(dev), reset_type,
++						dev->subordinate ? "empty_bus" : "no_bus",
++						0);
+ 		up_read(&pci_bus_sem);
+ 		return 0;
+ 	}
+@@ -4833,6 +4858,8 @@
+ 	/* Take d3cold_delay requirements into account */
+ 	delay = pci_bus_max_d3cold_delay(dev->subordinate);
+ 	if (!delay) {
++		trace_pci_bridge_no_link_sample(pci_name(dev), reset_type,
++						"zero_delay", 0);
+ 		up_read(&pci_bus_sem);
+ 		return 0;
+ 	}
+@@ -4848,6 +4875,8 @@
+ 	if (!pci_is_pcie(dev)) {
+ 		pci_dbg(dev, "waiting %d ms for secondary bus\n", 1000 + delay);
+ 		msleep(1000 + delay);
++		trace_pci_bridge_no_link_sample(pci_name(dev), reset_type,
++						"conventional_pci", 1000 + delay);
+ 		return 0;
+ 	}
+ 
+@@ -4866,17 +4895,24 @@
+ 	 * Therefore we wait for 100 ms and check for the device presence
+ 	 * until the timeout expires.
+ 	 */
+-	if (!pcie_downstream_port(dev))
++	if (!pcie_downstream_port(dev)) {
++		trace_pci_bridge_no_link_sample(pci_name(dev), reset_type,
++						"not_downstream", 0);
+ 		return 0;
++	}
+ 
+ 	if (pcie_get_speed_cap(dev) <= PCIE_SPEED_5_0GT) {
+ 		u16 status;
++		int config_ret;
+ 
+ 		pci_dbg(dev, "waiting %d ms for downstream link\n", delay);
+ 		msleep(delay);
+ 
+-		if (!pci_dev_wait(child, reset_type, PCI_RESET_WAIT - delay))
++		if (!pci_dev_wait(child, reset_type, PCI_RESET_WAIT - delay)) {
++			trace_pci_bridge_no_link_sample(pci_name(dev), reset_type,
++							"child_ready", delay);
+ 			return 0;
++		}
+ 
+ 		/*
+ 		 * If the port supports active link reporting we now check
+@@ -4886,7 +4922,10 @@
+ 		if (!dev->link_active_reporting)
+ 			return -ENOTTY;
+ 
+-		pcie_capability_read_word(dev, PCI_EXP_LNKSTA, &status);
++		config_ret = pcie_capability_read_word(dev, PCI_EXP_LNKSTA, &status);
++		trace_pci_resume_link_sample(pci_name(dev), "bridge_dllla",
++					     config_ret, status,
++					     PCI_EXP_LNKSTA_DLLLA, PCI_EXP_LNKSTA_DLLLA);
+ 		if (!(status & PCI_EXP_LNKSTA_DLLLA))
+ 			return -ENOTTY;
+ 
+diff --git a/include/trace/events/power.h b/include/trace/events/power.h
+--- a/include/trace/events/power.h
++++ b/include/trace/events/power.h
+@@ -339,6 +339,212 @@
+ 		  __entry->config_ret, __entry->pmcsr)
+ );
+ 
++TRACE_EVENT(pci_resume_noirq_path,
++
++	TP_PROTO(const char *device, int prev_state, bool skip_bus_pm,
++		 bool skip_resume, bool restore_config, bool bridge_wait),
++
++	TP_ARGS(device, prev_state, skip_bus_pm, skip_resume, restore_config,
++		bridge_wait),
++
++	TP_STRUCT__entry(
++		__string(device, device)
++		__field(int, prev_state)
++		__field(bool, skip_bus_pm)
++		__field(bool, skip_resume)
++		__field(bool, restore_config)
++		__field(bool, bridge_wait)
++	),
++
++	TP_fast_assign(
++		__assign_str(device);
++		__entry->prev_state = prev_state;
++		__entry->skip_bus_pm = skip_bus_pm;
++		__entry->skip_resume = skip_resume;
++		__entry->restore_config = restore_config;
++		__entry->bridge_wait = bridge_wait;
++	),
++
++	TP_printk("%s prev_state=%d skip_bus_pm=%d skip_resume=%d restore_config=%d bridge_wait=%d",
++		  __get_str(device), __entry->prev_state, __entry->skip_bus_pm,
++		  __entry->skip_resume, __entry->restore_config, __entry->bridge_wait)
++);
++
++TRACE_EVENT(pci_resume_readiness,
++
++	TP_PROTO(const char *device, const char *stage, int ret, u32 value),
++
++	TP_ARGS(device, stage, ret, value),
++
++	TP_STRUCT__entry(
++		__string(device, device)
++		__string(stage, stage)
++		__field(int, ret)
++		__field(u32, value)
++	),
++
++	TP_fast_assign(
++		__assign_str(device);
++		__assign_str(stage);
++		__entry->ret = ret;
++		__entry->value = value;
++	),
++
++	TP_printk("%s %s ret=%d value=0x%08x",
++		  __get_str(device), __get_str(stage), __entry->ret, __entry->value)
++);
++
++TRACE_EVENT(acpi_power_path,
++
++	TP_PROTO(const char *device, const char *stage, int state, int ret),
++
++	TP_ARGS(device, stage, state, ret),
++
++	TP_STRUCT__entry(
++		__string(device, device)
++		__string(stage, stage)
++		__field(int, state)
++		__field(int, ret)
++	),
++
++	TP_fast_assign(
++		__assign_str(device);
++		__assign_str(stage);
++		__entry->state = state;
++		__entry->ret = ret;
++	),
++
++	TP_printk("%s %s state=%d ret=%d",
++		  __get_str(device), __get_str(stage), __entry->state, __entry->ret)
++);
++
++TRACE_EVENT(pci_power_up_pmcsr_skip,
++
++	TP_PROTO(const char *device, const char *reason, int cached_state, int platform_ret),
++
++	TP_ARGS(device, reason, cached_state, platform_ret),
++
++	TP_STRUCT__entry(
++		__string(device, device)
++		__string(reason, reason)
++		__field(int, cached_state)
++		__field(int, platform_ret)
++	),
++
++	TP_fast_assign(
++		__assign_str(device);
++		__assign_str(reason);
++		__entry->cached_state = cached_state;
++		__entry->platform_ret = platform_ret;
++	),
++
++	TP_printk("%s reason=%s cached_state=%d platform_ret=%d", __get_str(device),
++		 __get_str(reason), __entry->cached_state, __entry->platform_ret)
++);
++
++TRACE_EVENT(pci_bridge_no_link_sample,
++
++	TP_PROTO(const char *device, const char *operation, const char *reason, int delay_ms),
++
++	TP_ARGS(device, operation, reason, delay_ms),
++
++	TP_STRUCT__entry(
++		__string(device, device)
++		__string(operation, operation)
++		__string(reason, reason)
++		__field(int, delay_ms)
++	),
++
++	TP_fast_assign(
++		__assign_str(device);
++		__assign_str(operation);
++		__assign_str(reason);
++		__entry->delay_ms = delay_ms;
++	),
++
++	TP_printk("%s operation=%s reason=%s delay_ms=%d", __get_str(device),
++		 __get_str(operation), __get_str(reason), __entry->delay_ms)
++);
++
++TRACE_EVENT(pci_resume_link_sample,
++
++	TP_PROTO(const char *device, const char *stage, int config_ret, u16 lnksta, u16 mask,
++		 u16 expected),
++
++	TP_ARGS(device, stage, config_ret, lnksta, mask, expected),
++
++	TP_STRUCT__entry(
++		__string(device, device)
++		__string(stage, stage)
++		__field(int, config_ret)
++		__field(u16, lnksta)
++		__field(u16, mask)
++		__field(u16, expected)
++	),
++
++	TP_fast_assign(
++		__assign_str(device);
++		__assign_str(stage);
++		__entry->config_ret = config_ret;
++		__entry->lnksta = lnksta;
++		__entry->mask = mask;
++		__entry->expected = expected;
++	),
++
++	TP_printk("%s %s config_ret=%d lnksta=0x%04x mask=0x%04x expected=0x%04x",
++		 __get_str(device), __get_str(stage), __entry->config_ret, __entry->lnksta,
++		 __entry->mask, __entry->expected)
++);
++
++TRACE_EVENT(acpi_power_transition_skip,
++
++	TP_PROTO(const char *device, int cached_state, int target_state, bool manageable),
++
++	TP_ARGS(device, cached_state, target_state, manageable),
++
++	TP_STRUCT__entry(
++		__string(device, device)
++		__field(int, cached_state)
++		__field(int, target_state)
++		__field(bool, manageable)
++	),
++
++	TP_fast_assign(
++		__assign_str(device);
++		__entry->cached_state = cached_state;
++		__entry->target_state = target_state;
++		__entry->manageable = manageable;
++	),
++
++	TP_printk("%s cached_state=%d target_state=%d manageable=%d", __get_str(device),
++		 __entry->cached_state, __entry->target_state, __entry->manageable)
++);
++
++TRACE_EVENT(acpi_power_resource_skip,
++
++	TP_PROTO(const char *device, const char *method, u8 cached_state,
++		 unsigned int ref_count),
++
++	TP_ARGS(device, method, cached_state, ref_count),
++
++	TP_STRUCT__entry(
++		__string(device, device)
++		__string(method, method)
++		__field(u8, cached_state)
++		__field(unsigned int, ref_count)
++	),
++
++	TP_fast_assign(
++		__assign_str(device);
++		__assign_str(method);
++		__entry->cached_state = cached_state;
++		__entry->ref_count = ref_count;
++	),
++
++	TP_printk("%s %s cached_state=0x%02x ref_count=%u", __get_str(device),
++		 __get_str(method), __entry->cached_state, __entry->ref_count)
++);
++
+ DECLARE_EVENT_CLASS(wakeup_source,
+ 
+ 	TP_PROTO(const char *name, unsigned int state),

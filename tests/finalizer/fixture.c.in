@@ -1,0 +1,244 @@
+/* Offline user-space fixture. No NVIDIA or kernel interfaces are linked. */
+#include <assert.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef int NvBool;
+typedef unsigned int NvU32;
+enum { FALSE, TRUE };
+struct NvKmsPerOpenDev;
+typedef struct {
+    unsigned int allocRefCnt;
+    struct NvKmsPerOpenDev *modesetOwner, *modesetSubOwner, *pNvKmsOpenDev;
+    int modesetOwnerOrSubOwnerChanged, handleConsoleHotplugs, live;
+    int displayHandle, fbConsoleSurfaceHandle;
+    int ref_ptr, devListEntry;
+    int *consoleRestoreTimer, *gpuCpuTimeDiffRefreshTimer;
+    struct { void (*FreeRmCtrlObject)(void *); } *hal;
+} NVDevEvoRec, *NVDevEvoPtr;
+struct NvKmsPerOpenDev { NVDevEvoPtr pDevEvo; int surfaceHandles, closed, semCleaned; unsigned int callbacks, removed; };
+struct NvKmsPerOpen { struct NvKmsPerOpenDev *handle; };
+struct NvKmsReleaseOwnershipParams { struct { int deviceHandle; } request; };
+static NVDevEvoRec gpu, other;
+static struct NvKmsPerOpen clients[6];
+static struct NvKmsPerOpenDev handles[6];
+static unsigned int nclients, finalizations, permissions, restores, fallbacks;
+static unsigned int final_restore_calls, final_modeset_paths, final_shutdown_paths, teardown_step;
+static struct NvKmsPerOpen internal;
+static int console_timer, gpu_timer;
+static struct { struct NvKmsPerOpen *nvKmsPerOpen; } nvEvoGlobal = { &internal };
+static int directOK, fallbackOK, forcedFail;
+#define nvAssert assert
+#define NVBIT(i) (1u << (i))
+enum { NV_KMS_PERMISSIONS_TYPE_FLIPPING, NV_KMS_PERMISSIONS_TYPE_MODESET,
+       NV_KMS_PERMISSIONS_TYPE_SUB_OWNER, NVKMS_FAIL_ALLOC_CORE_CHANNEL_RESTORE_CONSOLE };
+#define nvListForEachEntry(p, list, entry) for ((p) = clients; (p) < clients + nclients; (p)++)
+#define DevEvoToOpenDev(o, d) ((o)->handle && (o)->handle->pDevEvo == (d) ? (o)->handle : NULL)
+#define GetPerOpenDev(o, h) ((h) == 1 ? (o)->handle : NULL)
+#define nvkms_test_fail_alloc_core_channel(site) forcedFail
+static int nvEvoRestoreConsole(NVDevEvoPtr d, int mst)
+{
+    assert(d->live);
+    if (mst) {
+        restores++;
+        return directOK;
+    }
+    assert(!d->allocRefCnt && teardown_step == 1 && d->pNvKmsOpenDev);
+    final_restore_calls++;
+    int can_modeset = d->displayHandle && d->fbConsoleSurfaceHandle;
+    final_modeset_paths += can_modeset;
+    final_shutdown_paths += !can_modeset || !directOK;
+    d->consoleRestoreTimer = NULL;
+    return can_modeset && directOK;
+}
+static int nvAllocCoreChannelEvo(NVDevEvoPtr d) { assert(d->live); fallbacks++; return fallbackOK; }
+#define LIVE(d) ((void)assert((d)->live))
+#define FreeSurfaceCtxDmasForAllOpens(d) LIVE(d)
+#define DisableAndCleanVblankSyncObjectForAllOpens(d) LIVE(d)
+static void nvFreeCoreChannelEvo(NVDevEvoPtr d)
+{
+    LIVE(d);
+    if (!d->allocRefCnt)
+        assert(teardown_step++ == 2);
+    d->displayHandle = 0;
+}
+#define nvDPSetAllowMultiStreaming(d, v) LIVE(d)
+#define EnableAndSetupVblankSyncObjectForAllOpens(d) LIVE(d)
+#define AllocSurfaceCtxDmasForAllOpens(d) LIVE(d)
+#define RevokePermissionsInternal(mask, d, exclude) (LIVE(d), (void)++permissions)
+#define FreeSwapGroups(h) LIVE((h)->pDevEvo)
+#define DisableRemainingVblankSyncObjects(o,h) LIVE((h)->pDevEvo)
+#define DisableRemainingVblankSemControls(o,h) (LIVE((h)->pDevEvo), (void)assert(!(h)->semCleaned++))
+#define UnregisterDeferredRequestFifos(h) LIVE((h)->pDevEvo)
+#define nvEvoFreeClientSurfaces(d,h,s) LIVE(d)
+static void FreeDIFRState(NVDevEvoPtr d)
+{
+    assert(d->live && !d->allocRefCnt && teardown_step++ == 0);
+    assert(!d->modesetOwner && !d->modesetSubOwner);
+    for (unsigned int i = 0; i < nclients; i++)
+        assert(!clients[i].handle || clients[i].handle == d->pNvKmsOpenDev ||
+               clients[i].handle->pDevEvo != d);
+}
+#define nvEvoUnregisterSurface(d, client, surface, update, sync) \
+    assert((d)->live && (client) && teardown_step == 1 && final_restore_calls == 1)
+#define nvFreeLutSurfacesEvo(d) assert(teardown_step++ == 1 && !(d)->fbConsoleSurfaceHandle)
+#define nvTeardownHdmiLibrary(d) assert((d)->live && teardown_step++ == 3)
+#define nvHsFreeDevice(d) assert((d)->live && teardown_step++ == 4)
+#define nvFreeFrameLocksEvo(d) assert((d)->live && teardown_step++ == 6)
+#define nvRmDestroyDisplays(d) assert((d)->live && !(d)->displayHandle && teardown_step++ == 7)
+static void nvkms_free_timer(int *timer)
+{
+    if (teardown_step == 8)
+        assert(timer == (final_restore_calls ? NULL : &console_timer));
+    else
+        assert(teardown_step == 9 && timer == &gpu_timer);
+    teardown_step++;
+}
+#define nvPreallocFree(d) assert((d)->live && teardown_step++ == 10 && \
+    !(d)->consoleRestoreTimer && !(d)->gpuCpuTimeDiffRefreshTimer)
+#define nvRmFreeDeviceEvo(d) assert((d)->live && teardown_step++ == 11)
+#define nvListDel(entry) assert(*(entry) && teardown_step++ == 12)
+#define nvkms_free_ref_ptr(ref) assert((ref) && teardown_step++ == 13)
+#define nvFree(d) do { assert(teardown_step++ == 14); (d)->live = 0; finalizations++; } while (0)
+static void nvFreePerOpenDev(struct NvKmsPerOpen *o, struct NvKmsPerOpenDev *h)
+{
+    if (o == &internal) {
+        assert(teardown_step++ == 5);
+        if (h) {
+            assert(h == o->handle && h->pDevEvo->live && !h->closed++);
+            o->handle = NULL;
+        }
+        return;
+    }
+    assert(o->handle == h && !h->closed++ && h->semCleaned == 1);
+    for (unsigned int callback = 1; callback <= 2; callback <<= 1) {
+        if (h->callbacks & callback) {
+            assert(h->pDevEvo->live && !(h->removed & callback));
+            h->removed |= callback;
+            h->callbacks &= ~callback;
+        }
+    }
+    assert(h->pDevEvo->live);
+    o->handle = NULL;
+}
+void nvRevokeDevice(NVDevEvoPtr d);
+typedef struct { unsigned int visits; } NVDispEvoRec, *NVDispEvoPtr;
+typedef struct { int linked; } NVVblankSemControlHeadEntry;
+typedef struct { NVVblankSemControlHeadEntry headEntry[4]; } NVVblankSemControl;
+static void DisableVblankSemControlOneHead(NVDispEvoPtr d, NvU32 i, NVVblankSemControlHeadEntry *e)
+{
+    assert(i == d->visits++ && e->linked);
+    e->linked = 0;
+}
+
+/* SOURCE FUNCTIONS */
+
+static void setup(unsigned int n, int owner)
+{
+    memset(&gpu, 0, sizeof(gpu));
+    memset(clients, 0, sizeof(clients));
+    memset(handles, 0, sizeof(handles));
+    gpu.live = other.live = TRUE;
+    gpu.allocRefCnt = n;
+    gpu.displayHandle = gpu.fbConsoleSurfaceHandle = 1;
+    gpu.consoleRestoreTimer = &console_timer;
+    gpu.gpuCpuTimeDiffRefreshTimer = &gpu_timer;
+    gpu.devListEntry = gpu.ref_ptr = 1;
+    final_restore_calls = final_modeset_paths = final_shutdown_paths = teardown_step = 0;
+    nclients = n + 2;
+    for (unsigned int i = 0; i < nclients; i++) {
+        handles[i].pDevEvo = i == n + 1 ? &other : &gpu;
+        clients[i].handle = &handles[i];
+    }
+    gpu.pNvKmsOpenDev = internal.handle = &handles[n];
+    gpu.modesetOwner = owner < 0 ? NULL : &handles[owner];
+    gpu.modesetSubOwner = &handles[n - 1];
+    finalizations = restores = permissions = fallbacks = 0;
+    directOK = fallbackOK = forcedFail = FALSE;
+}
+
+static void check_drained(unsigned int n)
+{
+    assert(!gpu.live && !gpu.allocRefCnt && finalizations == 1);
+    for (unsigned int i = 0; i < n; i++)
+        assert(!clients[i].handle && handles[i].closed == 1 && handles[i].semCleaned == 1);
+    assert(handles[n].closed == 1 && !handles[n + 1].closed && other.live && teardown_step == 15);
+}
+
+int main(void)
+{
+    for (unsigned int n = 1; n <= 4; n++) {
+        for (int owner = -1; owner < (int)n; owner++) {
+            setup(n, owner);
+            for (unsigned int i = 0; i < n; i++)
+                handles[i].callbacks = 3;
+            gpu.displayHandle = 0; /* Failed channel setup already freed the core. */
+            nvRevokeDevice(&gpu);
+            check_drained(n);
+            for (unsigned int i = 0; i < n; i++)
+                assert(!handles[i].callbacks && handles[i].removed == 3);
+            assert(!restores && !fallbacks && permissions == (owner >= 0));
+            assert(final_restore_calls == 1 && final_modeset_paths == 0 && final_shutdown_paths == 1);
+        }
+    }
+    struct NvKmsReleaseOwnershipParams params = { .request.deviceHandle = 1 };
+    for (int mode = 0; mode < 4; mode++) {
+        for (int ioctl = 0; ioctl <= 1; ioctl++) {
+            setup(3, 0);
+            directOK = mode == 0;
+            fallbackOK = mode == 1;
+            forcedFail = mode == 3;
+            if (ioctl) assert(ReleaseOwnership(&clients[0], &params));
+            else FreeDeviceReference(&clients[0], &handles[0], FALSE);
+            assert(restores == (unsigned int)!forcedFail);
+            assert(fallbacks == (unsigned int)(mode == 1 || mode == 2));
+            assert(permissions == 1);
+            if (mode >= 2) {
+                check_drained(3);
+                assert(final_restore_calls == 1 && final_modeset_paths == 0 && final_shutdown_paths == 1);
+            }
+            else {
+                assert(!final_restore_calls && !teardown_step);
+                assert(gpu.live && gpu.allocRefCnt == (ioctl ? 3u : 2u));
+                assert(!gpu.modesetOwner && !handles[1].closed && !handles[2].closed);
+                assert(handles[0].closed == !ioctl);
+            }
+        }
+    }
+    setup(2, 1);
+    assert(!ReleaseOwnership(&clients[0], &params));
+    assert(!permissions && !restores && gpu.modesetOwner == &handles[1]);
+    params.request.deviceHandle = 0;
+    assert(!ReleaseOwnership(&clients[1], &params));
+    nvRevokeDevice(NULL);
+    for (unsigned int callbacks = 0; callbacks <= 3; callbacks++) {
+        setup(1, 0);
+        handles[0].callbacks = callbacks;
+        FreeDeviceReference(&clients[0], &handles[0], FALSE);
+        check_drained(1);
+        assert(final_restore_calls == 1 && final_modeset_paths == 1 && final_shutdown_paths == 1);
+        assert(!restores && !handles[0].callbacks && handles[0].removed == callbacks);
+    }
+    setup(1, 0);
+    directOK = TRUE;
+    FreeDeviceReference(&clients[0], &handles[0], FALSE);
+    check_drained(1);
+    assert(final_restore_calls == 1 && final_modeset_paths == 1 && !final_shutdown_paths);
+
+    setup(1, 0);
+    gpu.pNvKmsOpenDev = internal.handle = NULL;
+    gpu.fbConsoleSurfaceHandle = 0;
+    clients[1].handle = NULL;
+    FreeDeviceReference(&clients[0], &handles[0], FALSE);
+    assert(!gpu.live && !final_restore_calls && teardown_step == 15);
+    for (unsigned int n = 0; n <= 4; n++) {
+        NVDispEvoRec d = {0};
+        NVVblankSemControl control = {0};
+        for (unsigned int i = 0; i < n; i++) control.headEntry[i].linked = 1;
+        DisableVblankSemControl(&d, &control, n);
+        assert(d.visits == n);
+        for (unsigned int i = 0; i < 4; i++) assert(!control.headEntry[i].linked);
+    }
+    puts("PASS: real finalizer order, missing core, active last close, no internal client, and vblank prefixes.");
+}

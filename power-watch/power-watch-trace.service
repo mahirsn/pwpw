@@ -1,0 +1,10 @@
+[Unit]
+Description=Log every sysfs write with the writing process
+
+[Service]
+ExecStart=/usr/bin/bpftrace -q -B line /usr/local/share/power-watch/power-watch.bt
+SyslogIdentifier=power-watch-trace
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,45 @@
+interval:s:1 /!@ready/ {
+    @ready = 1;
+    printf("C2_READY\n");
+}
+
+tracepoint:syscalls:sys_enter_write {
+    @buf[tid] = args.buf;
+    @len[tid] = args.count;
+}
+
+fentry:security_file_permission
+/(args.mask & 2) && @buf[tid] && args.file->f_inode->i_sb->s_magic == 0x62656572/
+{
+    $path = path(args.file->f_path, 160);
+    if (strncmp($path, "/sys/devices/system/cpu/", 24) == 0) {
+        $n = @len[tid] < 64 ? @len[tid] : 64;
+        @seen[tid] = 1;
+        @paths[tid] = $path;
+        @values[tid] = str(uptr(@buf[tid]), $n + 1);
+        @start_ns[tid] = nsecs;
+    }
+}
+
+tracepoint:syscalls:sys_exit_write {
+    if (@seen[tid]) {
+        printf("write start_ns=%llu end_ns=%llu pid=%d tid=%d comm=%s ret=%lld path=%s value=%s\n",
+               @start_ns[tid], nsecs, pid, tid, comm, args.ret, @paths[tid], @values[tid]);
+        delete(@seen[tid]);
+        delete(@paths[tid]);
+        delete(@values[tid]);
+        delete(@start_ns[tid]);
+    }
+    delete(@buf[tid]);
+    delete(@len[tid]);
+}
+
+END {
+    clear(@ready);
+    clear(@buf);
+    clear(@len);
+    clear(@seen);
+    clear(@paths);
+    clear(@values);
+    clear(@start_ns);
+}

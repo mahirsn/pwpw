@@ -1,0 +1,200 @@
+diff --git a/src/nvidia-modeset/src/nvkms.c b/src/nvidia-modeset/src/nvkms.c
+--- a/src/nvidia-modeset/src/nvkms.c
++++ b/src/nvidia-modeset/src/nvkms.c
+@@ -947,7 +947,7 @@
+     }
+ }
+ 
+-static void RestoreConsole(NVDevEvoPtr pDevEvo)
++static NvBool RestoreConsole(NVDevEvoPtr pDevEvo)
+ {
+     // Try to issue a modeset and flip to the framebuffer console surface.
+     const NvBool bFail = nvkms_test_fail_alloc_core_channel(
+@@ -968,9 +968,11 @@
+             EnableAndSetupVblankSyncObjectForAllOpens(pDevEvo);
+             AllocSurfaceCtxDmasForAllOpens(pDevEvo);
+         } else {
+-            nvRevokeDevice(pDevEvo);
+-        }
+-    }
++            return FALSE;
++        }
++    }
++
++    return TRUE;
+ }
+ 
+ /*!
+@@ -978,9 +980,12 @@
+  *
+  * \param   pOpenDev    The per-open device structure relinquishing modeset
+  *                      ownership.
++ * \param[out] pRestoreFailed  If non-NULL, try to restore the console and
++ *                      report failure to the caller. Skip restore during revoke.
+  * \return  FALSE if pOpenDev is not the modeset owner, TRUE otherwise.
+  */
+-static NvBool ReleaseModesetOwnership(struct NvKmsPerOpenDev *pOpenDev)
++static NvBool ReleaseModesetOwnership(struct NvKmsPerOpenDev *pOpenDev,
++                                      NvBool *pRestoreFailed)
+ {
+     NVDevEvoPtr pDevEvo = pOpenDev->pDevEvo;
+ 
+@@ -995,7 +1000,9 @@
+     pDevEvo->modesetOwnerOrSubOwnerChanged = TRUE;
+     pDevEvo->handleConsoleHotplugs = TRUE;
+ 
+-    RestoreConsole(pDevEvo);
++    if (pRestoreFailed != NULL) {
++        *pRestoreFailed = !RestoreConsole(pDevEvo);
++    }
+     RevokePermissionsInternal(NVBIT(NV_KMS_PERMISSIONS_TYPE_FLIPPING) |
+                               NVBIT(NV_KMS_PERMISSIONS_TYPE_MODESET) |
+                               NVBIT(NV_KMS_PERMISSIONS_TYPE_SUB_OWNER),
+@@ -1553,8 +1560,12 @@
+ }
+ 
+ static void FreeDeviceReference(struct NvKmsPerOpen *pOpen,
+-                                struct NvKmsPerOpenDev *pOpenDev)
+-{
++                                struct NvKmsPerOpenDev *pOpenDev,
++                                NvBool revoking)
++{
++    NVDevEvoPtr pDevEvo = pOpenDev->pDevEvo;
++    NvBool restoreFailed = FALSE;
++
+     /* Disable all client-owned vblank sync objects that still exist. */
+     DisableRemainingVblankSyncObjects(pOpen, pOpenDev);
+ 
+@@ -1567,24 +1578,30 @@
+     nvEvoFreeClientSurfaces(pOpenDev->pDevEvo, pOpenDev,
+                             &pOpenDev->surfaceHandles);
+ 
+-    if (!nvFreeDevEvo(pOpenDev->pDevEvo)) {
+-        // If this pOpenDev is the modeset owner, implicitly release it.  Does
+-        // nothing if this pOpenDev is not the modeset owner.
+-        //
+-        // If nvFreeDevEvo() freed the device, then it also implicitly released
+-        // ownership.
+-        ReleaseModesetOwnership(pOpenDev);
+-
+-        nvAssert(pOpenDev->pDevEvo->modesetOwner != pOpenDev);
+-
+-        // If this pOpenDev is the modeset sub-owner, implicitly release it.
+-        if (pOpenDev->pDevEvo->modesetSubOwner == pOpenDev) {
+-            pOpenDev->pDevEvo->modesetSubOwner = NULL;
+-            pOpenDev->pDevEvo->modesetOwnerOrSubOwnerChanged = TRUE;
+-        }
+-    }
+-
++    if (pDevEvo->allocRefCnt > 1) {
++        ReleaseModesetOwnership(pOpenDev, revoking ? NULL : &restoreFailed);
++
++        nvAssert(pDevEvo->modesetOwner != pOpenDev);
++
++        if (pDevEvo->modesetSubOwner == pOpenDev) {
++            pDevEvo->modesetSubOwner = NULL;
++            pDevEvo->modesetOwnerOrSubOwnerChanged = TRUE;
++        }
++    } else {
++        pDevEvo->modesetOwner = NULL;
++        pDevEvo->modesetSubOwner = NULL;
++    }
++
++    /* Client callbacks still need the display during their removal. */
+     nvFreePerOpenDev(pOpen, pOpenDev);
++    if (nvFreeDevEvo(pDevEvo)) {
++        return;
++    }
++
++    /* Only revoke once this client's handle is gone. */
++    if (restoreFailed) {
++        nvRevokeDevice(pDevEvo);
++    }
+ }
+ 
+ /*!
+@@ -1602,7 +1619,7 @@
+         return FALSE;
+     }
+ 
+-    FreeDeviceReference(pOpen, pOpenDev);
++    FreeDeviceReference(pOpen, pOpenDev, FALSE /* revoking */);
+ 
+     return TRUE;
+ }
+@@ -3278,6 +3295,8 @@
+ {
+     struct NvKmsReleaseOwnershipParams *pParams = pParamsVoid;
+     struct NvKmsPerOpenDev *pOpenDev;
++    NvBool restoreFailed = FALSE;
++    NvBool released;
+ 
+     pOpenDev = GetPerOpenDev(pOpen, pParams->request.deviceHandle);
+ 
+@@ -3286,7 +3305,11 @@
+     }
+ 
+     // The only kind of ownership right now is modeset ownership.
+-    return ReleaseModesetOwnership(pOpenDev);
++    released = ReleaseModesetOwnership(pOpenDev, &restoreFailed);
++    if (restoreFailed) {
++        nvRevokeDevice(pOpenDev->pDevEvo);
++    }
++    return released;
+ }
+ 
+ static NvBool GrantPermissions(struct NvKmsPerOpen *pOpen, void *pParamsVoid)
+@@ -5108,7 +5131,7 @@
+ 
+         FOR_ALL_POINTERS_IN_EVO_API_HANDLES(&pOpen->ioctl.devHandles,
+                                             pOpenDev, dev) {
+-            FreeDeviceReference(pOpen, pOpenDev);
++            FreeDeviceReference(pOpen, pOpenDev, FALSE /* revoking */);
+         }
+ 
+         nvEvoDestroyApiHandles(&pOpen->ioctl.frameLockHandles);
+@@ -5153,6 +5176,8 @@
+ 
+     struct NvKmsPerOpen *pOpen;
+ 
++    /* Keep displays alive until every external client's callbacks are removed. */
++    pDevEvo->allocRefCnt++;
+     nvListForEachEntry(pOpen, &perOpenIoctlList, perOpenIoctlListEntry) {
+         struct NvKmsPerOpenDev *pOpenDev = DevEvoToOpenDev(pOpen, pDevEvo);
+         if (pOpenDev == NULL) {
+@@ -5163,8 +5188,10 @@
+             // by nvFreeDevEvo
+             continue;
+         }
+-        FreeDeviceReference(pOpen, pOpenDev);
+-    }
++        FreeDeviceReference(pOpen, pOpenDev, TRUE /* revoking */);
++    }
++
++    nvFreeDevEvo(pDevEvo);
+ }
+ 
+ /*!
+@@ -6871,7 +6898,9 @@
+                     // Hardware state was lost, so we need to force a console
+                     // restore.
+                     pDevEvo->skipConsoleRestore = FALSE;
+-                    RestoreConsole(pDevEvo);
++                    if (!RestoreConsole(pDevEvo)) {
++                        nvRevokeDevice(pDevEvo);
++                    }
+                 }
+             }
+         }
+diff --git a/src/nvidia-modeset/include/nvkms-types.h b/src/nvidia-modeset/include/nvkms-types.h
+--- a/src/nvidia-modeset/include/nvkms-types.h
++++ b/src/nvidia-modeset/include/nvkms-types.h
+@@ -1009,7 +1009,7 @@
+ typedef struct _NVEvoDevRec {
+ 
+     NvU8                gpuLogIndex;
+-    NvU32               allocRefCnt; /* number of ALLOC_DEVICE calls */
++    NvU32               allocRefCnt; /* client references and temporary revoke reference */
+     NVListRec           devListEntry;
+ 
+     /* array of gpuIds opened with nvkms_open_gpu() */

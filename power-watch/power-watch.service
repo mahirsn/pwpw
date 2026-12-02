@@ -1,0 +1,9 @@
+[Unit]
+Description=Log power state changes and flag bad states
+
+[Service]
+ExecStart=/usr/local/bin/power-watch
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

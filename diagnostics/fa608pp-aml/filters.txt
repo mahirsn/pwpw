@@ -1,0 +1,16 @@
+power/amd_pmc_s2idle_hint: none
+power/pci_power_up_pmcsr: device == "0000:00:01.1" || device == "0000:01:00.0" || device == "0000:01:00.1"
+power/pci_resume_noirq_path: device == "0000:00:01.1" || device == "0000:01:00.0" || device == "0000:01:00.1"
+power/pci_resume_readiness: device == "0000:00:01.1" || device == "0000:01:00.0" || device == "0000:01:00.1"
+power/pci_power_up_pmcsr_skip: device == "0000:00:01.1" || device == "0000:01:00.0" || device == "0000:01:00.1"
+power/pci_bridge_no_link_sample: device == "0000:00:01.1" || device == "0000:01:00.0" || device == "0000:01:00.1"
+power/pci_resume_link_sample: device == "0000:00:01.1" || device == "0000:01:00.0" || device == "0000:01:00.1"
+power/acpi_power_path: device == "0000:00:01.1" || device == "0000:01:00.0" || device == "0000:01:00.1" || device == "GPP0" || device == "PEGP" || device == "NHDA" || device == "PG00"
+power/acpi_power_transition_skip: device == "GPP0" || device == "PEGP" || device == "NHDA"
+power/acpi_power_resource_skip: device == "PG00"
+power/suspend_resume: none
+power/device_pm_callback_start: none
+power/device_pm_callback_end: none
+iommu/io_page_fault: device == "0000:02:00.0"
+nvidia_modeset/nvkms_revoke: none
+fa608pp/aml_compare: none

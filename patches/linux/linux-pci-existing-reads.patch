@@ -1,0 +1,96 @@
+diff --git a/drivers/pci/pci.c b/drivers/pci/pci.c
+--- a/drivers/pci/pci.c
++++ b/drivers/pci/pci.c
+@@ -1148,6 +1148,28 @@
+ 	pci_remove_of_wake_gpio(dev);
+ }
+ 
++/* Observe the two existing config reads on the FA608PP display function. */
++static void pci_trace_fa608pp_read(struct pci_dev *dev, int offset, int ret,
++				  u32 value)
++{
++	struct pci_dev *port;
++
++	if (!trace_pci_pm_config_sample_enabled() ||
++	    dev->vendor != PCI_VENDOR_ID_NVIDIA || dev->device != 0x2d58 ||
++	    dev->subsystem_vendor != PCI_VENDOR_ID_ASUSTEK ||
++	    dev->subsystem_device != 0x3d48 || dev->bus->number != 1 ||
++	    dev->devfn != PCI_DEVFN(0, 0))
++		return;
++
++	port = pci_upstream_bridge(dev);
++	if (port && port->vendor == PCI_VENDOR_ID_AMD && port->device == 0x14db &&
++	    pci_domain_nr(port->bus) == 0 && port->bus->number == 0 &&
++	    port->devfn == PCI_DEVFN(1, 1) &&
++	    dmi_match(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC.") &&
++	    dmi_match(DMI_BOARD_NAME, "FA608PP"))
++		trace_pci_pm_config_sample(pci_name(dev), offset, ret, value);
++}
++
+ /**
+  * pci_update_current_state - Read power state of given device and cache it
+  * @dev: PCI device to handle.
+@@ -1165,9 +1187,12 @@
+ 	if (platform_pci_get_power_state(dev) == PCI_D3cold) {
+ 		dev->current_state = PCI_D3cold;
+ 	} else if (dev->pm_cap) {
++		int offset = dev->pm_cap + PCI_PM_CTRL;
+ 		u16 pmcsr;
+-
+-		pci_read_config_word(dev, dev->pm_cap + PCI_PM_CTRL, &pmcsr);
++		int ret;
++
++		ret = pci_read_config_word(dev, offset, &pmcsr);
++		pci_trace_fa608pp_read(dev, offset, ret, pmcsr);
+ 		if (PCI_POSSIBLE_ERROR(pmcsr)) {
+ 			dev->current_state = PCI_D3cold;
+ 			return;
+@@ -1842,8 +1867,11 @@
+ 				     u32 saved_val, bool force)
+ {
+ 	u32 val;
+-
+-	pci_read_config_dword(pdev, offset, &val);
++	int ret;
++
++	ret = pci_read_config_dword(pdev, offset, &val);
++	if (offset == PCI_VENDOR_ID)
++		pci_trace_fa608pp_read(pdev, offset, ret, val);
+ 	if (!force && val == saved_val)
+ 		return;
+ 
+diff --git a/include/trace/events/power.h b/include/trace/events/power.h
+--- a/include/trace/events/power.h
++++ b/include/trace/events/power.h
+@@ -339,6 +339,31 @@
+ 		  __entry->config_ret, __entry->pmcsr)
+ );
+ 
++TRACE_EVENT(pci_pm_config_sample,
++
++	TP_PROTO(const char *device, int offset, int config_ret, u32 value),
++
++	TP_ARGS(device, offset, config_ret, value),
++
++	TP_STRUCT__entry(
++		__string(device, device)
++		__field(int, offset)
++		__field(int, config_ret)
++		__field(u32, value)
++	),
++
++	TP_fast_assign(
++		__assign_str(device);
++		__entry->offset = offset;
++		__entry->config_ret = config_ret;
++		__entry->value = value;
++	),
++
++	TP_printk("%s offset=%#x config_ret=%d value=%#010x",
++		  __get_str(device), __entry->offset, __entry->config_ret,
++		  __entry->value)
++);
++
+ TRACE_EVENT(pci_resume_noirq_path,
+ 
+ 	TP_PROTO(const char *device, int prev_state, bool skip_bus_pm,

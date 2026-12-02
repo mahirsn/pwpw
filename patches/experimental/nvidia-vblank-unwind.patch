@@ -1,0 +1,37 @@
+diff --git a/src/nvidia-modeset/src/nvkms-vblank-sem-control.c b/src/nvidia-modeset/src/nvkms-vblank-sem-control.c
+--- a/src/nvidia-modeset/src/nvkms-vblank-sem-control.c
++++ b/src/nvidia-modeset/src/nvkms-vblank-sem-control.c
+@@ -216,11 +216,12 @@
+ 
+ static void DisableVblankSemControl(
+     NVDispEvoPtr pDispEvo,
+-    NVVblankSemControl *pVblankSemControl)
++    NVVblankSemControl *pVblankSemControl,
++    NvU32 numEnabledHeads)
+ {
+     NvU32 apiHead;
+ 
+-    for (apiHead = 0; apiHead < ARRAY_LEN(pVblankSemControl->headEntry); apiHead++) {
++    for (apiHead = 0; apiHead < numEnabledHeads; apiHead++) {
+         NVVblankSemControlHeadEntry *pEntry =
+             &pVblankSemControl->headEntry[apiHead];
+         DisableVblankSemControlOneHead(pDispEvo, apiHead, pEntry);
+@@ -233,7 +234,8 @@
+ {
+     NVDispEvoPtr pDispEvo = pDevEvo->pDispEvo[pVblankSemControl->dispIndex];
+ 
+-    DisableVblankSemControl(pDispEvo, pVblankSemControl);
++    DisableVblankSemControl(pDispEvo, pVblankSemControl,
++                            ARRAY_LEN(pVblankSemControl->headEntry));
+ 
+     nvEvoDecrementSurfaceRefCnts(pDevEvo, pVblankSemControl->pSurfaceEvo);
+     nvFree(pVblankSemControl);
+@@ -286,7 +288,7 @@
+              * heads may have succeeded.  Unroll by disabling vblank_sem_control
+              * for all heads where the pVblankSemControl is enabled.
+              */
+-            DisableVblankSemControl(pDispEvo, pVblankSemControl);
++            DisableVblankSemControl(pDispEvo, pVblankSemControl, apiHead);
+             nvFree(pVblankSemControl);
+             return NULL;
+         }

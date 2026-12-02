@@ -1,0 +1,26 @@
+// C3: cpufreq sysfs reads and writes by nvidia-powerd, with return codes.
+interval:s:1 /!@ready/ { @ready = 1; printf("C3_READY\n"); }
+
+tracepoint:syscalls:sys_enter_read, tracepoint:syscalls:sys_enter_pread64 /curtask->group_leader->comm == "nvidia-powerd"/ { @rbuf[tid] = args.buf; }
+tracepoint:syscalls:sys_enter_write /curtask->group_leader->comm == "nvidia-powerd"/ { @wbuf[tid] = args.buf; @wlen[tid] = args.count; }
+
+fentry:security_file_permission
+/(@rbuf[tid] || @wbuf[tid]) && args.file->f_inode->i_sb->s_magic == 0x62656572/
+{
+  $p = path(args.file->f_path, 160);
+  if (strncmp($p, "/sys/devices/system/cpu/", 24) == 0) { @path[tid] = $p; @op[tid] = args.mask & 2 ? 2 : 1; }
+}
+
+tracepoint:syscalls:sys_exit_read, tracepoint:syscalls:sys_exit_pread64 /@op[tid] == 1/ {
+  $n = args.ret > 0 && args.ret < 40 ? args.ret : 0;
+  printf("%llu read  ret=%lld path=%s val=%s\n", nsecs, args.ret, @path[tid], str(uptr(@rbuf[tid]), $n));
+  delete(@op[tid]); delete(@path[tid]);
+}
+tracepoint:syscalls:sys_exit_read, tracepoint:syscalls:sys_exit_pread64 { delete(@rbuf[tid]); }
+
+tracepoint:syscalls:sys_exit_write /@op[tid] == 2/ {
+  $n = @wlen[tid] < 40 ? @wlen[tid] : 40;
+  printf("%llu write ret=%lld path=%s val=%s\n", nsecs, args.ret, @path[tid], str(uptr(@wbuf[tid]), $n));
+  delete(@op[tid]); delete(@path[tid]);
+}
+tracepoint:syscalls:sys_exit_write { delete(@wbuf[tid]); delete(@wlen[tid]); }

@@ -1,0 +1,12 @@
+// Log every sysfs write: process, thread, parent, path, value.
+tracepoint:syscalls:sys_enter_write { @buf[tid] = args.buf; @len[tid] = args.count; }
+tracepoint:syscalls:sys_exit_write  { delete(@buf[tid]); delete(@len[tid]); }
+
+fentry:security_file_permission
+/(args.mask & 2) && @buf[tid] && args.file->f_inode->i_sb->s_magic == 0x62656572/
+{
+  $n = @len[tid] < 64 ? @len[tid] : 64;
+  printf("write proc=%s thread=%s pid=%d ppid=%d path=%s val=%s\n",
+         curtask->group_leader->comm, comm, pid, curtask->real_parent->tgid,
+         path(args.file->f_path, 160), str(uptr(@buf[tid]), $n + 1));
+}
